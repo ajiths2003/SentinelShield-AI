@@ -190,7 +190,7 @@ export default function Overview({ token, onSignOut }) {
       const res = await api('/detection/run', { method: 'POST', token })
       setDetection(res.evaluation)
       setToast(
-        `Scan complete: ${res.alerts_created} alert(s), ${res.incidents_created} incident(s), ${res.auto_blocked.length} auto-blocked.`
+        `Scan complete: ${res.alerts_created} alert(s), ${res.incidents_created} incident(s), ${res.auto_blocked.length} enforced block(s), ${res.mitigation_pending.length} pending gateway.`
       )
       const [healthData, alertData] = await Promise.all([
         api('/system/health', { token }),
@@ -434,7 +434,7 @@ export default function Overview({ token, onSignOut }) {
                     </div>
                     <div className="flex items-end gap-3">
                       <span className="text-4xl font-bold tabular-nums text-slate-900">{scorePct}</span>
-                      <span className="pb-1 text-sm text-slate-500">/ 100 AI threat index</span>
+                      <span className="pb-1 text-sm text-slate-500">/ 100 statistical threat index</span>
                     </div>
                     <div className="h-2 w-64 max-w-full overflow-hidden rounded-full bg-slate-200">
                       <div className={`h-full transition-all duration-500 ${tStyle.bar}`} style={{ width: `${scorePct}%` }} />
@@ -463,6 +463,14 @@ export default function Overview({ token, onSignOut }) {
                       Deep Analysis <ArrowRight size={13} />
                     </button>
                   </div>
+                </div>
+                <div className="relative mt-5 flex flex-wrap gap-x-6 gap-y-1 border-t border-slate-200/70 pt-3 text-xs text-slate-600">
+                  <span>Statistical score: <strong className="font-mono text-slate-800">{detection?.statistical_score?.toFixed(3) ?? '—'}</strong></span>
+                  <span>Isolation Forest: <strong className={detection?.ml_model_status === 'ready' ? 'text-emerald-700' : 'text-slate-500'}>
+                    {detection?.ml_model_status === 'ready'
+                      ? detection.ml_prediction?.is_anomaly ? 'Anomaly predicted' : 'No anomaly predicted'
+                      : 'Model not trained'}
+                  </strong></span>
                 </div>
               </section>
 

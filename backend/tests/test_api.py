@@ -164,6 +164,151 @@ def test_blocked_ip_crud_and_audit_logs(client: TestClient):
     assert client.get("/api/alerts", headers=headers).status_code == 200
     assert client.get("/api/incidents", headers=headers).status_code == 200
 
+    expired = client.post(
+        "/api/mitigation/blocked-ips",
+        json={"ip_address": "203.0.113.43", "reason": "past expiry", "expires_at": "2000-01-01T00:00:00Z"},
+        headers=headers,
+    )
+    assert expired.status_code == 422
+
+
+def test_gateway_check_enforces_cidr_and_requires_internal_secret(client: TestClient, monkeypatch):
+    monkeypatch.setattr(settings, "gateway_enforcement_enabled", True)
+    monkeypatch.setattr(settings, "gateway_shared_secret", "g" * 48)
+    token = login(client, "test-password-123").json()["access_token"]
+    created = client.post(
+        "/api/mitigation/blocked-ips",
+        json={"ip_address": "203.0.113.0/24", "reason": "gateway test"},
+        headers=auth_headers(token),
+    )
+    assert created.status_code == 201
+    assert created.json()["gateway_enforced"] is True
+
+    blocked = client.get(
+        "/api/gateway/check",
+        headers={"X-Gateway-Secret": "g" * 48, "X-Gateway-Client-IP": "203.0.113.19"},
+    )
+    allowed = client.get(
+        "/api/gateway/check",
+        headers={"X-Gateway-Secret": "g" * 48, "X-Gateway-Client-IP": "198.51.100.19"},
+    )
+    invalid_secret = client.get(
+        "/api/gateway/check",
+        headers={"X-Gateway-Secret": "wrong", "X-Gateway-Client-IP": "203.0.113.19"},
+    )
+    assert blocked.status_code == 403
+    assert allowed.status_code == 204
+    assert invalid_secret.status_code == 404
+    assert client.get("/api/mitigation/blocked-ips").status_code == 401
+    assert client.post(
+        "/api/mitigation/blocked-ips",
+        json={"ip_address": "198.51.100.23", "reason": "unauthorized"},
+    ).status_code == 401
+    assert client.delete(f"/api/mitigation/blocked-ips/{created.json()['id']}", headers=auth_headers(token)).status_code == 204
+    assert client.get(
+        "/api/gateway/check",
+        headers={"X-Gateway-Secret": "g" * 48, "X-Gateway-Client-IP": "203.0.113.19"},
+    ).status_code == 204
+
+def test_ml_prediction_is_distinct_and_creates_an_ml_alert(client: TestClient, monkeypatch):
+    from app.detection import engine
+
+    class PredictingModel:
+        def predict(self, _features):
+            return [-1]
+
+        def decision_function(self, _features):
+            return [-0.125]
+
+    monkeypatch.setattr(engine, "load_model", lambda: PredictingModel())
+    token = login(client, "test-password-123").json()["access_token"]
+    headers = auth_headers(token)
+    collector.record(
+        client_ip="198.51.100.88",
+        method="GET",
+        path="/measured",
+        status_code=200,
+        duration_ms=25,
+    )
+
+    status = client.get("/api/detection/status", headers=headers)
+    assert status.status_code == 200
+    assert status.json()["ml_model_status"] == "ready"
+    assert status.json()["ml_prediction"] == {"is_anomaly": True, "anomaly_score": 0.125}
+    assert status.json()["statistical_score"] == status.json()["overall_score"]
+
+    run = client.post("/api/detection/run", headers=headers)
+    assert run.status_code == 200
+    assert any(alert["alert_type"] == "ml_anomaly" for alert in client.get("/api/alerts", headers=headers).json())
+
+
+def test_synthetic_dos_finding_never_creates_a_gateway_block(client: TestClient, monkeypatch):
+    from app.detection import engine
+
+    monkeypatch.setattr(settings, "gateway_enforcement_enabled", True)
+    monkeypatch.setattr(settings, "gateway_shared_secret", "g" * 48)
+    monkeypatch.setattr(
+        engine,
+        "evaluate_traffic",
+        lambda _db: {
+            "evaluated_at": datetime.now(timezone.utc).isoformat(),
+            "detection_enabled": True,
+            "auto_mitigate": True,
+            "baseline_source": "test_fixture",
+            "overall_score": 0.0,
+            "statistical_score": 0.0,
+            "ml_model_status": "unavailable",
+            "ml_prediction": None,
+            "threat_level": "normal",
+            "dos_findings": [{
+                "source_ip": "192.0.2.88",
+                "requests": 100,
+                "error_rate": 0.0,
+                "severity": "high",
+                "reason": "synthetic fixture",
+                "simulated": True,
+            }],
+            "ddos_findings": [],
+            "feature_breakdown": [],
+            "thresholds": {
+                "dos_single_ip_threshold": 20,
+                "ddos_rps_threshold": 10.0,
+                "ddos_min_unique_ips": 15,
+                "error_rate_threshold": 0.3,
+                "anomaly_score_threshold": 0.65,
+            },
+            "window_metrics": {
+                "requests_per_sec": 1.0,
+                "unique_ips": 1,
+                "error_rate": 0.0,
+                "avg_latency_ms": 10.0,
+                "path_entropy": 1.0,
+                "total_requests_window": 100,
+            },
+        },
+    )
+    token = login(client, "test-password-123").json()["access_token"]
+    run = client.post("/api/detection/run", headers=auth_headers(token))
+    assert run.status_code == 200
+    assert run.json()["auto_blocked"] == []
+    assert run.json()["mitigation_pending"] == []
+    blocks = client.get("/api/mitigation/blocked-ips", headers=auth_headers(token)).json()
+    assert all(block["ip_address"] != "192.0.2.88" for block in blocks)
+
+
+def test_token_revocation_store_outage_fails_closed(client: TestClient, monkeypatch):
+    from app.core import security
+    from app.services.stores import TokenStoreUnavailable
+
+    token = create_token("admin")
+
+    def unavailable(_jti):
+        raise TokenStoreUnavailable("Redis unavailable")
+
+    monkeypatch.setattr(security, "is_revoked", unavailable)
+    response = client.get("/api/system/health", headers=auth_headers(token))
+    assert response.status_code == 503
+
 
 def test_rate_limit_and_reset_on_success(client: TestClient):
     assert [login(client, "bad").status_code for _ in range(4)] == [401] * 4
@@ -292,7 +437,8 @@ def test_detection_alerts_incidents_and_settings(client: TestClient):
     assert len(data["evaluation"]["ddos_findings"]) >= 1
     assert len(data["evaluation"]["feature_breakdown"]) == 5
     assert data["alerts_created"] >= 2
-    assert "203.0.113.77" in data["auto_blocked"]
+    assert "203.0.113.77" in data["mitigation_pending"]
+    assert "203.0.113.77" not in data["auto_blocked"]
     assert "127.0.0.1" not in data["auto_blocked"]
 
     # Second run immediately should deduplicate open alerts

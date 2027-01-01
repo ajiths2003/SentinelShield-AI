@@ -9,5 +9,7 @@ htmlcov/
 *.db
 *.db-wal
 *.db-shm
+ml-engine/saved_models/isolation_forest.joblib
+ml-engine/saved_models/isolation_forest.json
 datasets/*
 !datasets/.gitkeep

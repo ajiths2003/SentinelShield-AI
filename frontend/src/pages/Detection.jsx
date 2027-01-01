@@ -79,7 +79,7 @@ export default function Detection({ mode = 'dos', token, onSignOut }) {
       const res = await api('/detection/run', { method: 'POST', token })
       setStatus(res.evaluation)
       setNotice(
-        `Scan complete: ${res.alerts_created} alert(s), ${res.incidents_created} incident(s), ${res.auto_blocked.length} auto-blocked.`
+        `Scan complete: ${res.alerts_created} alert(s), ${res.incidents_created} incident(s), ${res.auto_blocked.length} enforced block(s), ${res.mitigation_pending.length} pending gateway.`
       )
     } catch (e) {
       if (e.status === 401) return onSignOut()
@@ -93,12 +93,12 @@ export default function Detection({ mode = 'dos', token, onSignOut }) {
     setError('')
     setNotice('')
     try {
-      await api('/mitigation/blocked-ips', {
+      const result = await api('/mitigation/blocked-ips', {
         method: 'POST',
         token,
         body: { ip_address: ip, reason: `Flagged by ${mode.toUpperCase()} detector` },
       })
-      setNotice(`Blocked ${ip}.`)
+      setNotice(result.gateway_enforced ? `Gateway is enforcing the block for ${ip}.` : `Saved ${ip}; enforcement is pending an Nginx gateway.`)
     } catch (e) {
       if (e.status === 401) return onSignOut()
       setError(e.message)
@@ -170,6 +170,7 @@ export default function Detection({ mode = 'dos', token, onSignOut }) {
                     <span className="font-mono text-sm font-medium text-slate-900">
                       {isDos ? f.source_ip : f.rule.replace('_', ' ')}
                     </span>
+                    {isDos && f.simulated && <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">SIM</span>}
                   </div>
                   <p className="text-sm text-slate-600">{f.reason}</p>
                 </div>

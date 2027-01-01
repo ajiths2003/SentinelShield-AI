@@ -1,5 +1,6 @@
 {
   "model_type": "zscore_weighted_ensemble",
+  "source": "representative_synthetic_reference_samples",
   "trained_at": "2027-01-01T09:11:47.812696+00:00",
   "sample_count": 10,
   "features": {

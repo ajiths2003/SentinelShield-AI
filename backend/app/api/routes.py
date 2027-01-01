@@ -1,4 +1,6 @@
 from datetime import datetime, timezone
+import hmac
+import ipaddress
 import threading
 import time
 import psutil
@@ -7,10 +9,12 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core.network import get_client_ip, is_trusted_proxy
+from app.core.config import settings
 from app.core.security import create_token, require_admin, require_admin_claims, revoke_token
 from app.database.session import database_kind, get_db
 from app.detection.engine import evaluate_traffic, get_or_create_settings, run_detection_cycle
 from app.models.entities import AuditLog, BlockedIP, Incident, SecurityAlert, TrafficSnapshot, User
+from app.mitigation.gateway import active_block_count, enforcement_status, is_client_blocked
 from app.monitoring.collector import collector
 from app.schemas.api import (
     AlertUpdate,
@@ -120,7 +124,7 @@ def me(username: str = Depends(require_admin), db: Session = Depends(get_db)):
 @router.get("/system/health", response_model=SystemHealthResponse, dependencies=[Depends(require_admin)])
 def system_health(db: Session = Depends(get_db)):
     cfg = get_or_create_settings(db)
-    active_blocks = db.scalar(select(func.count(BlockedIP.id))) or 0
+    active_blocks = active_block_count(db)
     open_alerts = db.scalar(select(func.count(SecurityAlert.id)).where(SecurityAlert.status == "open")) or 0
     snap = collector.snapshot(recent_limit=0)
     return SystemHealthResponse(
@@ -130,6 +134,8 @@ def system_health(db: Session = Depends(get_db)):
         database_backend=database_kind(),
         rate_limit_backend=rate_limiter.backend_name,
         token_store_backend=token_store.backend_name,
+        traffic_counter_backend=collector.counter_backend_name,
+        gateway_enforcement_status="active" if settings.gateway_is_enforcing else "unavailable",
         active_ip_blocks=active_blocks,
         open_alerts=open_alerts,
         requests_per_sec=snap["requests_per_sec"],
@@ -144,6 +150,8 @@ def live_traffic():
         window_seconds=snap["window_seconds"],
         requests_per_sec=snap["requests_per_sec"],
         total_requests_window=snap["total_requests_window"],
+        synthetic_requests_window=snap["synthetic_requests_window"],
+        traffic_counter_backend=snap["traffic_counter_backend"],
         unique_ips=snap["unique_ips"],
         error_rate=snap["error_rate"],
         avg_latency_ms=snap["avg_latency_ms"],
@@ -154,6 +162,25 @@ def live_traffic():
         top_paths=snap["top_paths"],
         recent=snap["recent"],
     )
+
+
+@router.get("/gateway/check", status_code=204, include_in_schema=False)
+def gateway_check(request: Request, db: Session = Depends(get_db)):
+    if not settings.gateway_is_enforcing:
+        raise HTTPException(503, "Gateway enforcement is not configured")
+    supplied_secret = request.headers.get("x-gateway-secret", "")
+    if not hmac.compare_digest(supplied_secret, settings.gateway_shared_secret):
+        raise HTTPException(404, "Not found")
+    client_ip = request.headers.get("x-gateway-client-ip", "")
+    if not client_ip:
+        raise HTTPException(400, "Gateway client IP is required")
+    try:
+        ipaddress.ip_address(client_ip)
+    except ValueError:
+        raise HTTPException(400, "Gateway client IP is invalid") from None
+    if is_client_blocked(db, client_ip):
+        raise HTTPException(403, "Client IP is blocked")
+    return None
 
 
 @router.get("/traffic/snapshots", response_model=list[TrafficSnapshotResponse], dependencies=[Depends(require_admin)])
@@ -259,7 +286,20 @@ def update_incident(
 
 @router.get("/mitigation/blocked-ips", response_model=list[BlockedIPResponse], dependencies=[Depends(require_admin)])
 def list_blocked_ips(limit: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db)):
-    return list(db.scalars(select(BlockedIP).order_by(BlockedIP.created_at.desc()).limit(limit)))
+    entries = list(db.scalars(select(BlockedIP).order_by(BlockedIP.created_at.desc()).limit(limit)))
+    return [
+        {
+            "id": entry.id,
+            "ip_address": entry.ip_address,
+            "reason": entry.reason,
+            "created_by_user_id": entry.created_by_user_id,
+            "expires_at": entry.expires_at,
+            "created_at": entry.created_at,
+            "gateway_enforced": enforcement_status(entry) == "enforced",
+            "enforcement_status": enforcement_status(entry),
+        }
+        for entry in entries
+    ]
 
 
 @router.post("/mitigation/blocked-ips", response_model=BlockedIPResponse, status_code=201)
@@ -279,7 +319,17 @@ def block_ip(body: BlockedIPCreate, username: str = Depends(require_admin), db: 
         db.rollback()
         raise HTTPException(409, "IP address is already blocked")
     db.refresh(entry)
-    return entry
+    status = enforcement_status(entry)
+    return {
+        "id": entry.id,
+        "ip_address": entry.ip_address,
+        "reason": entry.reason,
+        "created_by_user_id": entry.created_by_user_id,
+        "expires_at": entry.expires_at,
+        "created_at": entry.created_at,
+        "gateway_enforced": status == "enforced",
+        "enforcement_status": status,
+    }
 
 
 @router.delete("/mitigation/blocked-ips/{block_id}", status_code=204)

@@ -5,6 +5,7 @@ import math
 import random
 import threading
 import time
+from app.services.stores import InMemoryTrafficCounters, traffic_counters
 
 _MAX_BUCKET_IPS = 2_000
 _MAX_RECENT_EVENTS = 100
@@ -30,14 +31,19 @@ class _Bucket:
 class TrafficCollector:
     """Thread-safe rolling HTTP traffic telemetry collector and feature extractor."""
 
-    def __init__(self, window_seconds: int = 60, retention_seconds: int = 120):
+    def __init__(self, window_seconds: int = 60, retention_seconds: int = 120, counters=None):
         self.window_seconds = window_seconds
         self.retention_seconds = max(retention_seconds, window_seconds)
         self._lock = threading.Lock()
         self._buckets: dict[int, _Bucket] = {}
         self._recent: deque[dict] = deque(maxlen=_MAX_RECENT_EVENTS)
         # Recent per-request tuples for accurate top-IP / path / entropy stats in the window
-        self._window_events: deque[tuple[float, str, str, int, int, float]] = deque()
+        self._window_events: deque[tuple[float, str, str, int, int, float, bool]] = deque()
+        self.counters = counters if counters is not None else InMemoryTrafficCounters(window_seconds)
+
+    @property
+    def counter_backend_name(self) -> str:
+        return self.counters.backend_name
 
     @staticmethod
     def should_track(path: str) -> bool:
@@ -88,7 +94,7 @@ class TrafficCollector:
             if bucket.ips is not None and len(bucket.ips) < _MAX_BUCKET_IPS:
                 bucket.ips.add(safe_ip)
 
-            self._window_events.append((ts, safe_ip, safe_path, status_code, safe_bytes, safe_latency))
+            self._window_events.append((ts, safe_ip, safe_path, status_code, safe_bytes, safe_latency, simulated))
             if len(self._window_events) > 20_000:
                 self._window_events.popleft()
 
@@ -104,6 +110,7 @@ class TrafficCollector:
                     "simulated": simulated,
                 }
             )
+            self.counters.record(safe_ip, status_code, safe_bytes, safe_latency, simulated, ts)
 
     @staticmethod
     def _shannon_entropy(counts: Counter[str]) -> float:
@@ -151,15 +158,17 @@ class TrafficCollector:
             ip_counts: Counter[str] = Counter()
             ip_errors: Counter[str] = Counter()
             ip_bytes: Counter[str] = Counter()
+            ip_synthetic: Counter[str] = Counter()
             path_counts: Counter[str] = Counter()
             total_errors = 0
             total_bytes = 0
             total_latency = 0.0
 
-            for _ev_ts, ip, path, status_code, b_in, lat in self._window_events:
+            for _ev_ts, ip, path, status_code, b_in, lat, simulated in self._window_events:
                 if len(ip_counts) < _MAX_TRACKED_IPS_IN_WINDOW or ip in ip_counts:
                     ip_counts[ip] += 1
                     ip_bytes[ip] += b_in
+                    ip_synthetic[ip] += int(simulated)
                     if status_code >= 400:
                         ip_errors[ip] += 1
                 path_counts[path] += 1
@@ -174,6 +183,8 @@ class TrafficCollector:
                     "requests": count,
                     "error_rate": round(ip_errors[ip] / count, 3) if count else 0.0,
                     "bytes_in": ip_bytes[ip],
+                    "simulated": ip_synthetic[ip] == count,
+                    "synthetic_requests": ip_synthetic[ip],
                 }
                 for ip, count in ip_counts.most_common(10)
             ]
@@ -183,9 +194,15 @@ class TrafficCollector:
             ]
             recent = list(self._recent)[:recent_limit]
 
+        shared = self.counters.snapshot(ts)
+        total = shared["total_requests_window"]
+        total_errors = shared["error_count"]
+        total_bytes = shared["bytes_in_total"]
+        for point, shared_point in zip(series, shared["series"], strict=True):
+            point.update(shared_point)
         rps = round(total / self.window_seconds, 2)
         error_rate = round(total_errors / total, 4) if total else 0.0
-        avg_latency = round(total_latency / total, 2) if total else 0.0
+        avg_latency = round(sum(point["avg_latency_ms"] * point["requests"] for point in series) / total, 2) if total else 0.0
         bytes_per_sec = round(total_bytes / self.window_seconds, 1)
 
         return {
@@ -193,10 +210,12 @@ class TrafficCollector:
             "window_start": datetime.fromtimestamp(start_sec, tz=timezone.utc),
             "requests_per_sec": rps,
             "total_requests_window": total,
-            "unique_ips": len(ip_counts),
+            "unique_ips": shared["unique_ips"],
             "error_rate": error_rate,
             "avg_latency_ms": avg_latency,
             "bytes_in_total": total_bytes,
+            "synthetic_requests_window": shared["synthetic_requests_window"],
+            "traffic_counter_backend": self.counter_backend_name,
             "bytes_in_per_sec": bytes_per_sec,
             "path_entropy": self._shannon_entropy(path_counts),
             "series": series,
@@ -252,6 +271,7 @@ class TrafficCollector:
             self._buckets.clear()
             self._recent.clear()
             self._window_events.clear()
+        self.counters.clear()
 
 
-collector = TrafficCollector()
+collector = TrafficCollector(counters=traffic_counters)

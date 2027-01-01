@@ -1,7 +1,9 @@
-"""Offline baseline feature trainer for SentinelShield AI.
+"""Generate the synthetic statistical fallback baseline, not the ML model.
 
-Generates ml-engine/saved_models/baseline_stats.json from a clean baseline CSV or
-from sensible default synthetic baseline statistics using Python's stdlib only.
+This file is a representative reference for the existing weighted statistical
+score. Train the Isolation Forest separately from measured traffic using
+ml-engine/training/train_isolation_forest.py.
+
 Run from repo root:
     python ml-engine/training/baseline_model.py
 """
@@ -37,6 +39,7 @@ def main() -> None:
     }
     artifact = {
         "model_type": "zscore_weighted_ensemble",
+        "source": "representative_synthetic_reference_samples",
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "sample_count": len(samples["requests_per_sec"]),
         "features": {k: _mean_std(v, min_stds[k]) for k, v in samples.items()},

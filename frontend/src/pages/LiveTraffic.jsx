@@ -181,7 +181,11 @@ export default function LiveTraffic({ token, onSignOut }) {
         <div className="mb-2 flex items-center gap-4 text-xs text-slate-500">
           <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-indigo-600" /> Requests</span>
           <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-500" /> Errors (4xx/5xx)</span>
-          <span className="ml-auto tabular-nums">{live ? `${live.total_requests_window} total requests in window` : 'Loading...'}</span>
+          <span className="ml-auto tabular-nums">
+            {live
+              ? `${live.total_requests_window} requests · ${live.synthetic_requests_window} synthetic · ${live.traffic_counter_backend} counters`
+              : 'Loading...'}
+          </span>
         </div>
         <TrafficChart series={live?.series ?? []} height={220} />
       </section>
@@ -273,7 +277,7 @@ export default function LiveTraffic({ token, onSignOut }) {
       </div>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <h2 className="mb-3 font-semibold text-slate-900">Recent requests</h2>
+        <h2 className="mb-3 font-semibold text-slate-900">Recent requests · LIVE and SIM tags</h2>
         {live && live.recent.length > 0 ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">

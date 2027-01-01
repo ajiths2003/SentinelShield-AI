@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.database.session import get_db
 from app.models.entities import User
-from app.services.stores import token_store
+from app.services.stores import TokenStoreUnavailable, token_store
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -54,8 +54,11 @@ def decode_token(cred: HTTPAuthorizationCredentials | None) -> dict:
         )
     except jwt.InvalidTokenError:
         raise HTTPException(401, "Sign in again")
-    if is_revoked(data["jti"]):
-        raise HTTPException(401, "Sign in again")
+    try:
+        if is_revoked(data["jti"]):
+            raise HTTPException(401, "Sign in again")
+    except TokenStoreUnavailable:
+        raise HTTPException(503, "Authentication state temporarily unavailable") from None
     return data
 
 

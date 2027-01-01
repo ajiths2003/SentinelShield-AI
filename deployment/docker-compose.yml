@@ -38,11 +38,16 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-sentinel}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sentinelshield}
       REDIS_URL: redis://redis:6379/0
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
+      GATEWAY_ENFORCEMENT_ENABLED: "true"
+      GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET:?Set GATEWAY_SHARED_SECRET in .env}
+      ML_MODEL_PATH: /app/ml-engine/saved_models/isolation_forest.joblib
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    volumes:
+      - ../ml-engine/saved_models:/app/ml-engine/saved_models:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
       interval: 10s
@@ -56,6 +61,10 @@ services:
     restart: unless-stopped
     ports:
       - "8080:80"
+    environment:
+      GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET:?Set GATEWAY_SHARED_SECRET in .env}
+      API_RATE_LIMIT: ${API_RATE_LIMIT:-20}
+      EXPENSIVE_API_RATE_LIMIT: ${EXPENSIVE_API_RATE_LIMIT:-10}
     depends_on:
       backend:
         condition: service_healthy

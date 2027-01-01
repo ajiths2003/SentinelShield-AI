@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from app.models.entities import BlockedIP, DetectionSettings, Incident, SecurityAlert, TrafficSnapshot
 from app.monitoring.collector import collector
 from app.services.auth_service import write_audit_log
+from app.detection.ml import load_model, predict_rows
+from app.mitigation.gateway import enforcement_status
 
 _BASELINE_MODEL_PATH = Path(__file__).parents[3] / "ml-engine" / "saved_models" / "baseline_stats.json"
 
@@ -46,7 +48,7 @@ def _load_baseline(db: Session) -> tuple[dict[str, dict[str, float]], str]:
             payload = json.loads(_BASELINE_MODEL_PATH.read_text(encoding="utf-8"))
             stats = payload.get("features")
             if isinstance(stats, dict) and all(k in stats for k in _FEATURE_WEIGHTS):
-                return stats, "ml_artifact"
+                return stats, "statistical_artifact"
         except (OSError, ValueError, TypeError):
             pass
 
@@ -98,6 +100,7 @@ def evaluate_traffic(db: Session, *, snap: dict | None = None) -> dict:
                     "source_ip": row["ip_address"],
                     "requests": row["requests"],
                     "error_rate": row["error_rate"],
+                    "simulated": row["simulated"],
                     "severity": severity,
                     "reason": (
                         f"Single IP sent {row['requests']} reqs in {live['window_seconds']}s "
@@ -189,12 +192,20 @@ def evaluate_traffic(db: Session, *, snap: dict | None = None) -> dict:
     else:
         threat_level = "normal"
 
+    ml_model = load_model()
+    ml_prediction = None
+    if ml_model is not None and live["total_requests_window"] > 0:
+        ml_prediction = predict_rows(ml_model, [feature_values])[0]
+
     return {
         "evaluated_at": datetime.now(timezone.utc).isoformat(),
         "detection_enabled": cfg.detection_enabled,
         "auto_mitigate": cfg.auto_mitigate,
         "baseline_source": baseline_source,
         "overall_score": overall_score,
+        "statistical_score": overall_score,
+        "ml_model_status": "ready" if ml_model is not None else "unavailable",
+        "ml_prediction": ml_prediction,
         "threat_level": threat_level,
         "dos_findings": dos_findings,
         "ddos_findings": ddos_findings,
@@ -250,6 +261,7 @@ def run_detection_cycle(db: Session, *, actor: str = "system") -> dict:
     alerts_created = 0
     incidents_created = 0
     auto_blocked: list[str] = []
+    mitigation_pending: list[str] = []
 
     if not cfg.detection_enabled:
         return {
@@ -257,6 +269,7 @@ def run_detection_cycle(db: Session, *, actor: str = "system") -> dict:
             "alerts_created": 0,
             "incidents_created": 0,
             "auto_blocked": [],
+            "mitigation_pending": [],
         }
 
     for finding in evaluation["dos_findings"]:
@@ -275,14 +288,18 @@ def run_detection_cycle(db: Session, *, actor: str = "system") -> dict:
         if finding["severity"] in ("high", "critical"):
             if _ensure_incident(db, f"DoS activity from {src}", finding["severity"], finding["reason"]):
                 incidents_created += 1
-        if cfg.auto_mitigate and not _is_non_routable_safe_ip(src):
+        if cfg.auto_mitigate and not finding["simulated"] and not _is_non_routable_safe_ip(src):
             if db.scalar(select(BlockedIP.id).where(BlockedIP.ip_address == src)) is None:
                 try:
+                    block_entry = BlockedIP(ip_address=src, reason=f"Auto-blocked: {finding['reason']}")
                     with db.begin_nested():
-                        db.add(BlockedIP(ip_address=src, reason=f"Auto-blocked: {finding['reason']}"))
+                        db.add(block_entry)
                         write_audit_log(db, actor, "mitigation.auto_ip_blocked", src, finding["reason"])
                         db.flush()
-                    auto_blocked.append(src)
+                    if enforcement_status(block_entry) == "enforced":
+                        auto_blocked.append(src)
+                    else:
+                        mitigation_pending.append(src)
                 except IntegrityError:
                     pass
 
@@ -311,7 +328,7 @@ def run_detection_cycle(db: Session, *, actor: str = "system") -> dict:
                     alert_type="anomaly",
                     source_ip=None,
                     message=(
-                        f"AI anomaly score reached {evaluation['overall_score']:.2f} "
+                        f"Statistical anomaly score reached {evaluation['statistical_score']:.2f} "
                         f"({evaluation['threat_level']})"
                     ),
                     status="open",
@@ -319,13 +336,26 @@ def run_detection_cycle(db: Session, *, actor: str = "system") -> dict:
             )
             alerts_created += 1
 
-    if alerts_created or incidents_created or auto_blocked:
+    prediction = evaluation["ml_prediction"]
+    if prediction and prediction["is_anomaly"] and not _has_recent_open_alert(db, "ml_anomaly", None):
+        db.add(
+            SecurityAlert(
+                severity="high",
+                alert_type="ml_anomaly",
+                source_ip=None,
+                message=f"Isolation Forest predicted anomalous traffic (decision score {prediction['anomaly_score']:.6f})",
+                status="open",
+            )
+        )
+        alerts_created += 1
+
+    if alerts_created or incidents_created or auto_blocked or mitigation_pending:
         write_audit_log(
             db,
             actor,
             "detection.cycle_triggered",
             evaluation["threat_level"],
-            f"alerts={alerts_created}, incidents={incidents_created}, auto_blocked={len(auto_blocked)}",
+            f"alerts={alerts_created}, incidents={incidents_created}, auto_blocked={len(auto_blocked)}, mitigation_pending={len(mitigation_pending)}",
         )
         db.commit()
 
@@ -334,4 +364,5 @@ def run_detection_cycle(db: Session, *, actor: str = "system") -> dict:
         "alerts_created": alerts_created,
         "incidents_created": incidents_created,
         "auto_blocked": auto_blocked,
+        "mitigation_pending": mitigation_pending,
     }

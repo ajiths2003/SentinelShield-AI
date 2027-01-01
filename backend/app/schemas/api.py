@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import ipaddress
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -31,6 +31,8 @@ class SystemHealthResponse(BaseModel):
     database_backend: str
     rate_limit_backend: str
     token_store_backend: str
+    traffic_counter_backend: str
+    gateway_enforcement_status: str
     active_ip_blocks: int
     open_alerts: int
     requests_per_sec: float
@@ -52,6 +54,16 @@ class BlockedIPCreate(BaseModel):
             ipaddress.ip_address(cleaned)
         return cleaned
 
+    @field_validator("expires_at")
+    @classmethod
+    def validate_expiry(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        normalized = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+        if normalized <= datetime.now(timezone.utc):
+            raise ValueError("expires_at must be in the future")
+        return normalized
+
 
 class BlockedIPResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -62,6 +74,8 @@ class BlockedIPResponse(BaseModel):
     created_by_user_id: int | None
     expires_at: datetime | None
     created_at: datetime
+    gateway_enforced: bool
+    enforcement_status: Literal["enforced", "pending_gateway", "expired"]
 
 
 class SecurityAlertResponse(BaseModel):
@@ -128,6 +142,8 @@ class TopIP(BaseModel):
     requests: int
     error_rate: float
     bytes_in: int
+    simulated: bool
+    synthetic_requests: int
 
 
 class TopPath(BaseModel):
@@ -150,6 +166,8 @@ class LiveTrafficResponse(BaseModel):
     window_seconds: int
     requests_per_sec: float
     total_requests_window: int
+    synthetic_requests_window: int
+    traffic_counter_backend: str
     unique_ips: int
     error_rate: float
     avg_latency_ms: float
@@ -199,6 +217,7 @@ class DosFinding(BaseModel):
     error_rate: float
     severity: str
     reason: str
+    simulated: bool = False
 
 
 class DdosFinding(BaseModel):
@@ -224,6 +243,9 @@ class DetectionStatusResponse(BaseModel):
     auto_mitigate: bool
     baseline_source: str
     overall_score: float
+    statistical_score: float
+    ml_model_status: Literal["ready", "unavailable"]
+    ml_prediction: dict[str, float | bool] | None
     threat_level: str
     dos_findings: list[DosFinding]
     ddos_findings: list[DdosFinding]
@@ -237,6 +259,7 @@ class DetectionRunResponse(BaseModel):
     alerts_created: int
     incidents_created: int
     auto_blocked: list[str]
+    mitigation_pending: list[str]
 
 
 class SettingsResponse(BaseModel):

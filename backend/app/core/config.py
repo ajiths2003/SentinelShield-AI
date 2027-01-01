@@ -1,5 +1,5 @@
 from pathlib import Path
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).parents[3]
@@ -19,6 +19,19 @@ class Settings(BaseSettings):
     database_url: str = Field(default=f"sqlite:///{(PROJECT_ROOT / 'sentinelshield.db').as_posix()}")
     # Optional Redis URL (e.g. redis://localhost:6379/0); falls back to in-memory stores if empty
     redis_url: str = ""
+    # Enabled only when requests pass through the configured Nginx auth_request gateway
+    gateway_enforcement_enabled: bool = False
+    gateway_shared_secret: str = ""
+
+    @model_validator(mode="after")
+    def validate_gateway_secret(self):
+        if self.gateway_enforcement_enabled and len(self.gateway_shared_secret) < 32:
+            raise ValueError("GATEWAY_SHARED_SECRET must contain at least 32 characters when gateway enforcement is enabled")
+        return self
+
+    @property
+    def gateway_is_enforcing(self) -> bool:
+        return self.gateway_enforcement_enabled and len(self.gateway_shared_secret) >= 32
 
     @property
     def trusted_proxy_set(self) -> frozenset[str]:

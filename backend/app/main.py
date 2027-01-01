@@ -58,7 +58,8 @@ async def add_security_headers_and_record_traffic(request: Request, call_next):
         response.headers.setdefault("Cache-Control", "no-store")
 
     if collector.should_track(request.url.path):
-        collector.record(
+        await asyncio.to_thread(
+            collector.record,
             client_ip=get_client_ip(request),
             method=request.method,
             path=request.url.path,

@@ -117,9 +117,9 @@ export default function ThreatAnalysis({ token, onSignOut }) {
               <BrainCircuit size={24} />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-slate-900">Anomaly risk score</h2>
+              <h2 className="text-lg font-semibold text-slate-900">Statistical anomaly score</h2>
               <p className="text-xs text-slate-500">
-                Baseline source: <span className="font-mono font-medium text-slate-700">{status?.baseline_source ?? '—'}</span>
+                Statistical baseline: <span className="font-mono font-medium text-slate-700">{status?.baseline_source ?? '—'}</span>
                 {status?.thresholds ? ` · alert threshold ${(status.thresholds.anomaly_score_threshold * 100).toFixed(0)}%` : ''}
               </p>
             </div>
@@ -144,6 +144,22 @@ export default function ThreatAnalysis({ token, onSignOut }) {
         </div>
         <div className="mt-3 h-3 w-full overflow-hidden rounded-full bg-slate-100">
           <div className={`h-full transition-all duration-300 ${barColor}`} style={{ width: `${pct}%` }} />
+        </div>
+        <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
+          <div>
+            <p className="text-[11px] font-semibold uppercase text-slate-500">Statistical anomaly score</p>
+            <p className="mt-1 font-mono text-sm font-semibold text-slate-800">{status?.statistical_score?.toFixed(3) ?? '—'}</p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase text-slate-500">Isolation Forest</p>
+            <p className={`mt-1 text-sm font-semibold ${status?.ml_model_status === 'ready' ? 'text-emerald-700' : 'text-slate-500'}`}>
+              {status?.ml_model_status === 'ready'
+                ? status.ml_prediction?.is_anomaly
+                  ? `Anomaly predicted (score ${status.ml_prediction.anomaly_score})`
+                  : `No anomaly predicted (score ${status.ml_prediction?.anomaly_score ?? '—'})`
+                : 'Model not trained'}
+            </p>
+          </div>
         </div>
       </section>
 
