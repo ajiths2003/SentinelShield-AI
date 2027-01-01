@@ -1,0 +1,27 @@
+{
+  "model_type": "zscore_weighted_ensemble",
+  "trained_at": "2027-01-01T09:11:47.812696+00:00",
+  "sample_count": 10,
+  "features": {
+    "requests_per_sec": {
+      "mean": 0.285,
+      "std": 0.35
+    },
+    "unique_ips": {
+      "mean": 3.1,
+      "std": 3.0
+    },
+    "error_rate": {
+      "mean": 0.038,
+      "std": 0.08
+    },
+    "avg_latency_ms": {
+      "mean": 23.6,
+      "std": 20.0
+    },
+    "path_entropy": {
+      "mean": 1.638,
+      "std": 0.45
+    }
+  }
+}
